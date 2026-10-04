@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog], and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- `PresenterWorker` constructors now return `io::Result` instead of panicking when wakeup-handle or thread creation fails.
+
 ### Fixed
 
 - Prevented maximum placement origins from overflowing when converted to terminal coordinates.

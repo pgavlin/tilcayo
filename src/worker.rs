@@ -86,7 +86,10 @@ impl Drop for WorkerExit {
 
 impl PresenterWorker {
     /// Starts a presentation thread with no instrumentation observer.
-    pub fn spawn<W>(writer: W, presenter: KittyPresenter, placement: Placement) -> Self
+    ///
+    /// Returns an error if the worker's wakeup handle or operating-system thread
+    /// cannot be created.
+    pub fn spawn<W>(writer: W, presenter: KittyPresenter, placement: Placement) -> io::Result<Self>
     where
         W: Write + Send + 'static,
     {
@@ -94,17 +97,20 @@ impl PresenterWorker {
     }
 
     /// Starts a presentation thread that reports activity to `observer`.
+    ///
+    /// Returns an error if the worker's wakeup handle or operating-system thread
+    /// cannot be created.
     pub fn spawn_instrumented<W, O>(
         writer: W,
         presenter: KittyPresenter,
         placement: Placement,
         observer: Arc<O>,
-    ) -> Self
+    ) -> io::Result<Self>
     where
         W: Write + Send + 'static,
         O: PresentationObserver,
     {
-        let wakeup = Wakeup::new().expect("create presenter wakeup");
+        let wakeup = Wakeup::new()?;
         Self::spawn_instrumented_with_wakeup(writer, presenter, placement, observer, wakeup)
     }
 
@@ -114,7 +120,7 @@ impl PresenterWorker {
         placement: Placement,
         observer: Arc<O>,
         wakeup: Wakeup,
-    ) -> Self
+    ) -> io::Result<Self>
     where
         W: Write + Send + 'static,
         O: PresentationObserver,
@@ -180,9 +186,8 @@ impl PresenterWorker {
                         break;
                     }
                 }
-            })
-            .expect("spawn presenter thread");
-        Self {
+            })?;
+        Ok(Self {
             mailbox,
             error,
             presented,
@@ -192,7 +197,7 @@ impl PresenterWorker {
             observer,
             wakeup,
             thread: Some(thread),
-        }
+        })
     }
 
     /// Submits a frame without blocking on terminal output.
@@ -364,7 +369,8 @@ mod tests {
             writer,
             KittyPresenter::new(1, false),
             Placement::new(0, 0, 2, 2).unwrap(),
-        );
+        )
+        .unwrap();
         worker.write_control(b"clipboard".to_vec()).unwrap();
         worker.shutdown().unwrap();
         assert_eq!(&*recorded.lock().unwrap(), b"clipboard");
@@ -419,7 +425,8 @@ mod tests {
             zlib: ZlibPolicy::Never,
             chunk_size: 4096,
         });
-        let worker = PresenterWorker::spawn(writer, presenter, Placement::new(0, 0, 2, 2).unwrap());
+        let worker =
+            PresenterWorker::spawn(writer, presenter, Placement::new(0, 0, 2, 2).unwrap()).unwrap();
         worker.submit(test_frame(1)).unwrap();
         started_receiver.recv().unwrap();
 
@@ -440,7 +447,8 @@ mod tests {
             RecordingWriter::default(),
             KittyPresenter::new(1, false),
             Placement::new(0, 0, 2, 2).unwrap(),
-        );
+        )
+        .unwrap();
         worker.submit(test_frame(7)).unwrap();
         assert!(worker.wakeup().wait(Some(Duration::from_secs(1))).unwrap());
         worker.wakeup().clear().unwrap();
@@ -463,7 +471,8 @@ mod tests {
             KittyPresenter::new(1, false),
             Placement::new(0, 0, 2, 2).unwrap(),
             Arc::new(PanickingObserver),
-        );
+        )
+        .unwrap();
         worker.submit(test_frame(9)).unwrap();
         assert!(worker.wakeup().wait(Some(Duration::from_secs(1))).unwrap());
         assert_eq!(worker.take_completion(), Some(9));
@@ -483,7 +492,8 @@ mod tests {
             chunk_size: 4096,
         });
         let worker =
-            PresenterWorker::spawn(SlowWriter, presenter, Placement::new(0, 0, 2, 2).unwrap());
+            PresenterWorker::spawn(SlowWriter, presenter, Placement::new(0, 0, 2, 2).unwrap())
+                .unwrap();
         for serial in 0..20 {
             worker
                 .submit(

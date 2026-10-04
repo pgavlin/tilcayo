@@ -117,7 +117,7 @@ impl Runtime {
             placement,
             observer,
             wakeup.clone(),
-        );
+        )?;
         let input = match EventReader::spawn_with_wakeup(config.input_capacity, wakeup.clone()) {
             Ok(input) => input,
             Err(error) => {
