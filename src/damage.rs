@@ -1,3 +1,5 @@
+use std::{error::Error, fmt};
+
 /// Output-space damage rectangle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Rect {
@@ -82,23 +84,101 @@ impl Rect {
 /// Applications for which each rectangle has high presentation overhead should
 /// use larger merge and bounds ratios or a lower rectangle limit. Applications
 /// for which pixel transfer is more expensive should use smaller ratios and a
-/// higher rectangle limit. All denominators must be nonzero.
-#[derive(Clone, Copy, Debug)]
+/// higher rectangle limit. Ratio denominators are validated by the
+/// `with_*_ratio` methods and cannot be zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DamagePolicy {
-    /// Numerator of the allowed union-to-input-area ratio for pairwise merging.
-    pub merge_numerator: u64,
-    /// Denominator of the allowed union-to-input-area ratio; must be nonzero.
-    pub merge_denominator: u64,
-    /// Numerator of the damaged-to-output-area threshold for full-frame promotion.
-    pub full_numerator: u64,
-    /// Denominator of the full-frame promotion threshold; must be nonzero.
-    pub full_denominator: u64,
-    /// Rectangle count above which bounding-box coalescing is considered.
-    pub rectangle_limit: usize,
-    /// Numerator of the allowed bounds-to-damaged-area ratio for coalescing.
-    pub bounds_numerator: u64,
-    /// Denominator of the bounds-to-damaged-area ratio; must be nonzero.
-    pub bounds_denominator: u64,
+    merge_numerator: u64,
+    merge_denominator: u64,
+    full_numerator: u64,
+    full_denominator: u64,
+    rectangle_limit: usize,
+    bounds_numerator: u64,
+    bounds_denominator: u64,
+}
+
+/// Returned when a damage-policy ratio has a zero denominator.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InvalidDamageRatio;
+
+impl fmt::Display for InvalidDamageRatio {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("damage-policy ratio denominator must be nonzero")
+    }
+}
+
+impl Error for InvalidDamageRatio {}
+
+impl DamagePolicy {
+    /// Returns the allowed union-to-input-area ratio for pairwise merging.
+    pub const fn merge_ratio(self) -> (u64, u64) {
+        (self.merge_numerator, self.merge_denominator)
+    }
+
+    /// Returns the damaged-to-output-area threshold for full-frame promotion.
+    pub const fn full_frame_ratio(self) -> (u64, u64) {
+        (self.full_numerator, self.full_denominator)
+    }
+
+    /// Returns the rectangle count above which bounds coalescing is considered.
+    pub const fn rectangle_limit(self) -> usize {
+        self.rectangle_limit
+    }
+
+    /// Returns the allowed bounds-to-damaged-area ratio for coalescing.
+    pub const fn bounds_ratio(self) -> (u64, u64) {
+        (self.bounds_numerator, self.bounds_denominator)
+    }
+
+    /// Replaces the allowed union-to-input-area ratio for pairwise merging.
+    pub fn with_merge_ratio(
+        mut self,
+        numerator: u64,
+        denominator: u64,
+    ) -> Result<Self, InvalidDamageRatio> {
+        validate_denominator(denominator)?;
+        self.merge_numerator = numerator;
+        self.merge_denominator = denominator;
+        Ok(self)
+    }
+
+    /// Replaces the damaged-to-output-area threshold for full-frame promotion.
+    pub fn with_full_frame_ratio(
+        mut self,
+        numerator: u64,
+        denominator: u64,
+    ) -> Result<Self, InvalidDamageRatio> {
+        validate_denominator(denominator)?;
+        self.full_numerator = numerator;
+        self.full_denominator = denominator;
+        Ok(self)
+    }
+
+    /// Replaces the rectangle count above which bounds coalescing is considered.
+    pub const fn with_rectangle_limit(mut self, limit: usize) -> Self {
+        self.rectangle_limit = limit;
+        self
+    }
+
+    /// Replaces the allowed bounds-to-damaged-area ratio for coalescing.
+    pub fn with_bounds_ratio(
+        mut self,
+        numerator: u64,
+        denominator: u64,
+    ) -> Result<Self, InvalidDamageRatio> {
+        validate_denominator(denominator)?;
+        self.bounds_numerator = numerator;
+        self.bounds_denominator = denominator;
+        Ok(self)
+    }
+}
+
+fn validate_denominator(denominator: u64) -> Result<(), InvalidDamageRatio> {
+    if denominator == 0 {
+        Err(InvalidDamageRatio)
+    } else {
+        Ok(())
+    }
 }
 
 impl Default for DamagePolicy {
@@ -218,5 +298,30 @@ mod tests {
             ),
             [Rect::full(100, 100)]
         );
+    }
+
+    #[test]
+    fn rejects_zero_ratio_denominators() {
+        let policy = DamagePolicy::default();
+        assert_eq!(policy.with_merge_ratio(1, 0), Err(InvalidDamageRatio));
+        assert_eq!(policy.with_full_frame_ratio(1, 0), Err(InvalidDamageRatio));
+        assert_eq!(policy.with_bounds_ratio(1, 0), Err(InvalidDamageRatio));
+    }
+
+    #[test]
+    fn configures_policy_through_validated_builders() {
+        let policy = DamagePolicy::default()
+            .with_merge_ratio(3, 2)
+            .unwrap()
+            .with_full_frame_ratio(3, 4)
+            .unwrap()
+            .with_rectangle_limit(8)
+            .with_bounds_ratio(5, 2)
+            .unwrap();
+
+        assert_eq!(policy.merge_ratio(), (3, 2));
+        assert_eq!(policy.full_frame_ratio(), (3, 4));
+        assert_eq!(policy.rectangle_limit(), 8);
+        assert_eq!(policy.bounds_ratio(), (5, 2));
     }
 }

@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog], and this project adheres to
 ### Changed
 
 - `PresenterWorker` constructors now return `io::Result` instead of panicking when wakeup-handle or thread creation fails.
+- `DamagePolicy` fields are now private and configurable through validated ratio builders and read-only accessors.
 
 ### Fixed
 
