@@ -1,5 +1,6 @@
 /target/
 /examples/mp4-player/target/
+/examples/terminal-showcase/target/
 /TODO.md
 /RELEASING.md
 *.swp

@@ -169,6 +169,30 @@ fn fake_terminal_answers_fragmented_capability_probe() {
                     master
                         .write_all(b"\x1bP1+r6b697474792d71756572792d6470695f79=313434\x1b\\")
                         .unwrap();
+                } else if command.contains("6b697474792d71756572792d666f6e745f66616d696c79") {
+                    master.write_all(b"\x1bP1+r6b697474792d71756572792d666f6e745f66616d696c79=4d656e6c6f2d526567756c6172\x1b\\").unwrap();
+                } else if command.contains("6b697474792d71756572792d626f6c645f666f6e74") {
+                    master.write_all(b"\x1bP1+r6b697474792d71756572792d626f6c645f666f6e74=4d656e6c6f2d426f6c64\x1b\\").unwrap();
+                } else if command.contains("6b697474792d71756572792d6974616c69635f666f6e74") {
+                    master.write_all(b"\x1bP1+r6b697474792d71756572792d6974616c69635f666f6e74=4d656e6c6f2d4974616c6963\x1b\\").unwrap();
+                } else if command
+                    .contains("6b697474792d71756572792d626f6c645f6974616c69635f666f6e74")
+                {
+                    master.write_all(b"\x1bP1+r6b697474792d71756572792d626f6c645f6974616c69635f666f6e74=4d656e6c6f2d426f6c644974616c6963\x1b\\").unwrap();
+                } else if command.contains("6b697474792d71756572792d666f6e745f73697a65") {
+                    master
+                        .write_all(
+                            b"\x1bP1+r6b697474792d71756572792d666f6e745f73697a65=31332e30\x1b\\",
+                        )
+                        .unwrap();
+                } else if command.contains("\x1b]10;?") {
+                    master
+                        .write_all(b"\x1b]10;rgb:dddd/eeee/ffff\x1b\\")
+                        .unwrap();
+                } else if command.contains("\x1b]11;?") {
+                    master
+                        .write_all(b"\x1b]11;rgb:1111/2222/3333\x1b\\")
+                        .unwrap();
                     release_receiver.recv().unwrap();
                     return;
                 }
@@ -193,6 +217,13 @@ fn fake_terminal_answers_fragmented_capability_probe() {
     assert!(probe.graphics.transient);
     assert_eq!(probe.logical_dpi.unwrap().x(), 144.0);
     assert_eq!(probe.logical_dpi.unwrap().y(), 144.0);
+    assert_eq!(probe.font.family(), Some("Menlo-Regular"));
+    assert_eq!(probe.font.bold(), Some("Menlo-Bold"));
+    assert_eq!(probe.font.italic(), Some("Menlo-Italic"));
+    assert_eq!(probe.font.bold_italic(), Some("Menlo-BoldItalic"));
+    assert_eq!(probe.font.size_points(), Some(13.0));
+    assert_eq!(probe.colors.foreground().unwrap().rgb(), [221, 238, 255]);
+    assert_eq!(probe.colors.background().unwrap().rgb(), [17, 34, 51]);
 }
 
 use std::os::fd::AsRawFd;

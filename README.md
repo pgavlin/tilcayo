@@ -17,7 +17,7 @@ It provides:
 - verified POSIX shared-memory and temporary-file transfers for local updates;
 - direct transfer with adaptive zlib compression when local media are unavailable;
 - capability probing for graphics extensions, including transient image hints, with fragmented-reply parsing and preservation of concurrent startup input;
-- optional Kitty logical-DPI discovery for point-sized UI and font scaling;
+- optional Kitty logical-DPI, active-font, and default-color discovery for matching terminal UI;
 - raw mode, alternate-screen, keyboard, mouse, focus, paste, and resize setup;
 - a bounded terminal event reader that coalesces adjacent pointer motion;
 - pixel-pointer mapping through the image placement;
@@ -59,6 +59,11 @@ runtime.shutdown()?;
 normal graphics and control writes thereafter. When Kitty answers its
 `dpi_x`/`dpi_y` terminal queries, `runtime.capabilities().logical_dpi` exposes
 that logical UI/font DPI; it is not necessarily the monitor's physical DPI.
+Kitty's reported active PostScript font names and point size are available in
+`runtime.capabilities().font`; callers must resolve those names to local font
+files and provide a fallback when the terminal is on another host. OSC 10/11
+responses are exposed through `runtime.capabilities().colors` for matching the
+terminal's default foreground and background.
 Lower-level presenter, transport, and event-reader components remain public for
 custom integrations. A completed presentation means that the entire command
 was written and flushed where required; it is not a display acknowledgement

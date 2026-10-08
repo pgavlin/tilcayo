@@ -24,7 +24,9 @@ mod session;
 mod wakeup;
 mod worker;
 
-pub use capabilities::{LogicalDpi, TerminalCapabilities, TerminalSize};
+pub use capabilities::{
+    LogicalDpi, TerminalCapabilities, TerminalColor, TerminalColors, TerminalFontInfo, TerminalSize,
+};
 pub use clipboard::osc52;
 pub use damage::{plan_damage, DamagePolicy, InvalidDamageRatio, Rect};
 pub use events::{

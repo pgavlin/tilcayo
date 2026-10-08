@@ -64,6 +64,7 @@ pub struct KittyPresenter {
     placement_id: u32,
     initialized_size: Option<(u32, u32)>,
     placement: Option<Placement>,
+    placement_z_index: i32,
     animation: bool,
     transient: bool,
     transmitter: KittyTransmitter,
@@ -83,6 +84,7 @@ impl KittyPresenter {
             placement_id: 1,
             initialized_size: None,
             placement: None,
+            placement_z_index: 0,
             animation: true,
             transient: false,
             transmitter: KittyTransmitter::new(local_media),
@@ -115,6 +117,18 @@ impl KittyPresenter {
     /// Replaces the options used for subsequent payload transfers.
     pub fn set_transfer_options(&mut self, options: TransferOptions) {
         self.transfer_options = options;
+    }
+
+    /// Sets the Kitty image placement's z-index.
+    ///
+    /// Negative values place the image below terminal text, allowing text such
+    /// as terminal-owned input-method preedit to remain visible. Changing the
+    /// value replaces the placement during the next presentation.
+    pub fn set_placement_z_index(&mut self, z_index: i32) {
+        if self.placement_z_index != z_index {
+            self.placement_z_index = z_index;
+            self.placement = None;
+        }
     }
 
     /// Enables or disables Kitty's transient image usage hint.
@@ -219,13 +233,14 @@ impl KittyPresenter {
             let transfer = self.transmitter.transmit(
                 writer,
                 &format!(
-                    "a=T,f=24,s={},v={},i={},p={},q=2,C=1,c={},r={}{}",
+                    "a=T,f=24,s={},v={},i={},p={},q=2,C=1,c={},r={},z={}{}",
                     frame.width(),
                     frame.height(),
                     self.image_id,
                     self.placement_id,
                     placement.columns,
                     placement.rows,
+                    self.placement_z_index,
                     transient
                 ),
                 rgb.as_ref(),
@@ -241,13 +256,14 @@ impl KittyPresenter {
         if self.placement != Some(placement) {
             write!(
                 writer,
-                "\x1b[{};{}H\x1b_Ga=p,i={},p={},q=2,C=1,c={},r={};\x1b\\",
+                "\x1b[{};{}H\x1b_Ga=p,i={},p={},q=2,C=1,c={},r={},z={};\x1b\\",
                 u32::from(placement.row) + 1,
                 u32::from(placement.column) + 1,
                 self.image_id,
                 self.placement_id,
                 placement.columns,
-                placement.rows
+                placement.rows,
+                self.placement_z_index
             )?;
         }
         let transient = if self.transient { ",N=1" } else { "" };
@@ -390,6 +406,34 @@ mod tests {
         assert!(output
             .windows(b"\x1b[65536;65536H".len())
             .any(|window| window == b"\x1b[65536;65536H"));
+    }
+
+    #[test]
+    fn placement_z_index_is_applied_and_can_be_replaced() {
+        let placement = Placement::new(0, 0, 4, 2).unwrap();
+        let mut presenter = KittyPresenter::new(7, false);
+        presenter.set_transfer_options(TransferOptions {
+            transport: GraphicsTransport::Direct,
+            zlib: ZlibPolicy::Never,
+            chunk_size: 4096,
+        });
+        presenter.set_placement_z_index(-1);
+
+        let mut initial = Vec::new();
+        presenter
+            .present(&mut initial, &frame(1, vec![]), placement)
+            .unwrap();
+        assert!(String::from_utf8(initial).unwrap().contains(",z=-1,t=d,"));
+
+        presenter.set_placement_z_index(-2);
+        let mut replaced = Vec::new();
+        let stats = presenter
+            .present(&mut replaced, &frame(2, vec![]), placement)
+            .unwrap();
+        let replaced = String::from_utf8(replaced).unwrap();
+        assert_eq!(stats.pixels, 0);
+        assert!(replaced.contains("a=p,i=7,p=1,q=2,C=1,c=4,r=2,z=-2;"));
+        assert!(!replaced.contains("a=T"));
     }
 
     #[test]

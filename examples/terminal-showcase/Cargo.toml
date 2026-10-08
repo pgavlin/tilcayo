@@ -1,0 +1,15 @@
+[package]
+name = "tilcayo-terminal-showcase"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+fontdb = "0.24"
+fontdue = "0.9"
+image = { version = "0.25", default-features = false, features = ["png"] }
+portable-pty = "0.9"
+sysinfo = { version = "0.36.1", default-features = false, features = ["disk", "network", "system"] }
+tilcayo = { path = "../.." }
+vt100 = "0.16"

@@ -14,7 +14,7 @@ use crossterm::{
     Command,
 };
 
-use crate::LogicalDpi;
+use crate::{LogicalDpi, TerminalColor, TerminalColors, TerminalFontInfo};
 
 /// Kitty graphics features verified by active terminal queries.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -32,12 +32,16 @@ pub struct GraphicsCapabilities {
 }
 
 /// Capabilities discovered during the isolated terminal probe phase.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TerminalProbe {
     /// Actively verified Kitty graphics features.
     pub graphics: GraphicsCapabilities,
     /// Kitty's logical DPI, when reported and valid.
     pub logical_dpi: Option<LogicalDpi>,
+    /// Kitty's active font faces and point size, when reported.
+    pub font: TerminalFontInfo,
+    /// Terminal default foreground and background colors, when reported.
+    pub colors: TerminalColors,
 }
 
 /// Actively probes Kitty graphics before the normal event reader is started.
@@ -50,7 +54,7 @@ pub fn probe(output: &mut impl Write, timeout: Duration) -> io::Result<GraphicsC
     probe_terminal(output, timeout).map(|probe| probe.graphics)
 }
 
-/// Probes Kitty graphics support and logical DPI.
+/// Probes Kitty graphics support, logical DPI, and active font configuration.
 ///
 /// All queries share `timeout`. A query is not emitted once that common
 /// deadline has expired. Crossterm preserves unrelated terminal input in its
@@ -81,6 +85,8 @@ pub fn probe_terminal(output: &mut impl Write, timeout: Duration) -> io::Result<
         animation = probe_animation(output, deadline)?;
     }
     let logical_dpi = probe_logical_dpi(output, deadline)?;
+    let font = probe_terminal_font(output, deadline)?;
+    let colors = probe_terminal_colors(output, deadline)?;
 
     Ok(TerminalProbe {
         graphics: GraphicsCapabilities {
@@ -91,6 +97,8 @@ pub fn probe_terminal(output: &mut impl Write, timeout: Duration) -> io::Result<
             transient,
         },
         logical_dpi,
+        font,
+        colors,
     })
 }
 
@@ -265,9 +273,14 @@ fn probe_temporary_file(output: &mut impl Write, deadline: Instant) -> io::Resul
 
 const DPI_X_QUERY: &str = "kitty-query-dpi_x";
 const DPI_Y_QUERY: &str = "kitty-query-dpi_y";
+const FONT_FAMILY_QUERY: &str = "kitty-query-font_family";
+const BOLD_FONT_QUERY: &str = "kitty-query-bold_font";
+const ITALIC_FONT_QUERY: &str = "kitty-query-italic_font";
+const BOLD_ITALIC_FONT_QUERY: &str = "kitty-query-bold_italic_font";
+const FONT_SIZE_QUERY: &str = "kitty-query-font_size";
 
 #[derive(Debug)]
-struct TerminalCapabilityResponse(f64);
+struct TerminalCapabilityResponse(Vec<u8>);
 
 impl QueryResponse for TerminalCapabilityResponse {
     const KIND: TerminalResponseKind = TerminalResponseKind::Dcs;
@@ -301,7 +314,7 @@ fn query_terminal_capability(
     output: &mut impl Write,
     name: &'static str,
     deadline: Instant,
-) -> io::Result<Option<f64>> {
+) -> io::Result<Option<Vec<u8>>> {
     let Some(timeout) = remaining(deadline) else {
         return Ok(None);
     };
@@ -313,16 +326,147 @@ fn query_terminal_capability(
 }
 
 fn probe_logical_dpi(output: &mut impl Write, deadline: Instant) -> io::Result<Option<LogicalDpi>> {
-    let Some(x) = query_terminal_capability(output, DPI_X_QUERY, deadline)? else {
+    let Some(x) = query_terminal_number(output, DPI_X_QUERY, deadline)? else {
         return Ok(None);
     };
-    let Some(y) = query_terminal_capability(output, DPI_Y_QUERY, deadline)? else {
+    let Some(y) = query_terminal_number(output, DPI_Y_QUERY, deadline)? else {
         return Ok(None);
     };
     Ok(LogicalDpi::new(x, y))
 }
 
-fn parse_terminal_capability(bytes: &[u8], expected_name: &str) -> Option<f64> {
+fn probe_terminal_font(output: &mut impl Write, deadline: Instant) -> io::Result<TerminalFontInfo> {
+    Ok(TerminalFontInfo::new(
+        query_terminal_string(output, FONT_FAMILY_QUERY, deadline)?,
+        query_terminal_string(output, BOLD_FONT_QUERY, deadline)?,
+        query_terminal_string(output, ITALIC_FONT_QUERY, deadline)?,
+        query_terminal_string(output, BOLD_ITALIC_FONT_QUERY, deadline)?,
+        query_terminal_number(output, FONT_SIZE_QUERY, deadline)?,
+    ))
+}
+
+fn query_terminal_number(
+    output: &mut impl Write,
+    name: &'static str,
+    deadline: Instant,
+) -> io::Result<Option<f64>> {
+    let Some(value) = query_terminal_capability(output, name, deadline)? else {
+        return Ok(None);
+    };
+    let value = std::str::from_utf8(&value)
+        .ok()
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && (1.0..=1000.0).contains(value));
+    Ok(value)
+}
+
+#[derive(Debug)]
+struct TerminalColorResponse(TerminalColor);
+
+impl QueryResponse for TerminalColorResponse {
+    const KIND: TerminalResponseKind = TerminalResponseKind::Osc;
+}
+
+struct TerminalColorQuery {
+    code: u8,
+}
+
+impl Command for TerminalColorQuery {
+    fn write_ansi(&self, writer: &mut impl fmt::Write) -> fmt::Result {
+        write!(writer, "\x1b]{};?\x1b\\", self.code)
+    }
+}
+
+impl QueryCommand for TerminalColorQuery {
+    type Response = TerminalColorResponse;
+
+    fn parse_response(
+        &self,
+        response: TerminalResponse,
+    ) -> Result<Self::Response, TerminalResponse> {
+        match parse_terminal_color(response.as_bytes(), self.code) {
+            Some(color) => Ok(TerminalColorResponse(color)),
+            None => Err(response),
+        }
+    }
+}
+
+fn probe_terminal_colors(output: &mut impl Write, deadline: Instant) -> io::Result<TerminalColors> {
+    Ok(TerminalColors::new(
+        query_terminal_color(output, 10, deadline)?,
+        query_terminal_color(output, 11, deadline)?,
+    ))
+}
+
+fn query_terminal_color(
+    output: &mut impl Write,
+    code: u8,
+    deadline: Instant,
+) -> io::Result<Option<TerminalColor>> {
+    let Some(timeout) = remaining(deadline) else {
+        return Ok(None);
+    };
+    match event::query(output, TerminalColorQuery { code }, timeout) {
+        Ok(TerminalColorResponse(color)) => Ok(Some(color)),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn parse_terminal_color(bytes: &[u8], expected_code: u8) -> Option<TerminalColor> {
+    let body = bytes
+        .strip_prefix(b"\x1b]")
+        .and_then(|body| {
+            body.strip_suffix(b"\x07")
+                .or_else(|| body.strip_suffix(b"\x1b\\"))
+        })
+        .or_else(|| {
+            bytes
+                .strip_prefix(b"\x9d")
+                .and_then(|body| body.strip_suffix(b"\x9c"))
+        })?;
+    let separator = body.iter().position(|byte| *byte == b';')?;
+    let code = std::str::from_utf8(&body[..separator])
+        .ok()?
+        .parse::<u8>()
+        .ok()?;
+    if code != expected_code {
+        return None;
+    }
+    let rgb = body[separator + 1..].strip_prefix(b"rgb:")?;
+    let mut components = rgb.split(|byte| *byte == b'/');
+    let red = parse_color_component(components.next()?)?;
+    let green = parse_color_component(components.next()?)?;
+    let blue = parse_color_component(components.next()?)?;
+    components
+        .next()
+        .is_none()
+        .then_some(TerminalColor::new(red, green, blue))
+}
+
+fn parse_color_component(component: &[u8]) -> Option<u8> {
+    if component.is_empty() || component.len() > 4 {
+        return None;
+    }
+    let value = u32::from_str_radix(std::str::from_utf8(component).ok()?, 16).ok()?;
+    let maximum = (1_u32 << (component.len() * 4)) - 1;
+    Some(((value * 255 + maximum / 2) / maximum) as u8)
+}
+
+fn query_terminal_string(
+    output: &mut impl Write,
+    name: &'static str,
+    deadline: Instant,
+) -> io::Result<Option<String>> {
+    let value = query_terminal_capability(output, name, deadline)?
+        .and_then(|value| String::from_utf8(value).ok())
+        .filter(|value| {
+            !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
+        });
+    Ok(value)
+}
+
+fn parse_terminal_capability(bytes: &[u8], expected_name: &str) -> Option<Vec<u8>> {
     let body = bytes
         .strip_prefix(b"\x1bP1+r")
         .and_then(|body| body.strip_suffix(b"\x1b\\"))
@@ -334,11 +478,7 @@ fn parse_terminal_capability(bytes: &[u8], expected_name: &str) -> Option<f64> {
     let separator = body.iter().position(|byte| *byte == b'=')?;
     let (name, value) = (&body[..separator], &body[separator + 1..]);
     let (name, value) = (hex_decode(name)?, hex_decode(value)?);
-    if name != expected_name.as_bytes() {
-        return None;
-    }
-    let value = std::str::from_utf8(&value).ok()?.parse::<f64>().ok()?;
-    (value.is_finite() && (1.0..=1000.0).contains(&value)).then_some(value)
+    (name == expected_name.as_bytes()).then_some(value)
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -532,31 +672,44 @@ mod tests {
     }
 
     #[test]
-    fn parses_valid_logical_dpi_responses() {
+    fn parses_terminal_color_responses() {
+        assert_eq!(
+            parse_terminal_color(b"\x1b]10;rgb:dddd/eeee/ffff\x1b\\", 10)
+                .unwrap()
+                .rgb(),
+            [221, 238, 255]
+        );
+        assert_eq!(
+            parse_terminal_color(b"\x9d11;rgb:1/22/333\x9c", 11)
+                .unwrap()
+                .rgb(),
+            [17, 34, 51]
+        );
+        assert!(parse_terminal_color(b"\x1b]11;rgb:0000/0000/0000\x07", 10).is_none());
+    }
+
+    #[test]
+    fn parses_terminal_capability_responses() {
         assert_eq!(
             parse_terminal_capability(
                 b"\x1bP1+r6b697474792d71756572792d6470695f78=3134342e35\x1b\\",
                 DPI_X_QUERY,
             ),
-            Some(144.5)
+            Some(b"144.5".to_vec())
         );
-    }
-
-    #[test]
-    fn rejects_invalid_logical_dpi_responses() {
         assert_eq!(
             parse_terminal_capability(
-                b"\x1bP1+r6b697474792d71756572792d6470695f78=30\x1b\\",
-                DPI_X_QUERY,
+                b"\x1bP1+r6b697474792d71756572792d666f6e745f66616d696c79=4d656e6c6f2d526567756c6172\x1b\\",
+                FONT_FAMILY_QUERY,
             ),
-            None
+            Some(b"Menlo-Regular".to_vec())
         );
         assert_eq!(
             parse_terminal_capability(
                 b"\x1bP1+r6b697474792d71756572792d6470695f79=4e614e\x1b\\",
                 DPI_Y_QUERY,
             ),
-            None
+            Some(b"NaN".to_vec())
         );
     }
 }

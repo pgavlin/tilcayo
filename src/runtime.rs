@@ -11,7 +11,8 @@ use crate::{
 /// Configures terminal discovery and graphics resources for [`Runtime::enter`].
 ///
 /// When [`Self::probe_timeout`] is set, startup actively verifies baseline
-/// graphics, local transfer media, animation updates, and logical DPI. All
+/// graphics, local transfer media, animation updates, logical DPI, active
+/// Kitty fonts, and default terminal colors. All
 /// queries share one deadline, so the timeout bounds the probe phase as a whole
 /// rather than applying independently to each query. A longer timeout tolerates
 /// slower terminals and intermediaries but delays startup when replies are
@@ -29,6 +30,11 @@ use crate::{
 pub struct RuntimeConfig {
     /// Kitty image identifier; zero is normalized to one.
     pub image_id: u32,
+    /// Kitty image placement z-index.
+    ///
+    /// Negative values place the framebuffer below terminal text. The default
+    /// zero preserves the terminal's normal graphics stacking behavior.
+    pub image_z_index: i32,
     /// Total time allowed for all active terminal queries, or `None` to skip them.
     pub probe_timeout: Option<Duration>,
     /// Whether startup fails if baseline Kitty graphics support is not detected.
@@ -41,6 +47,7 @@ impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             image_id: 1,
+            image_z_index: 0,
             probe_timeout: Some(Duration::from_millis(500)),
             require_graphics: true,
             input_capacity: 256,
@@ -83,6 +90,8 @@ impl Runtime {
             let mut output = io::stdout().lock();
             let probe = probe_terminal(&mut output, timeout)?;
             capabilities.logical_dpi = probe.logical_dpi;
+            capabilities.font = probe.font;
+            capabilities.colors = probe.colors;
             probe.graphics
         } else {
             GraphicsCapabilities {
@@ -105,15 +114,17 @@ impl Runtime {
         session.enable_input()?;
         let placement = Placement::new(0, 0, capabilities.size.columns, capabilities.size.rows)?;
         let wakeup = Wakeup::new()?;
+        let mut kitty_presenter = KittyPresenter::probed(
+            config.image_id,
+            graphics.animation,
+            graphics.transient,
+            graphics.shared_memory,
+            graphics.temporary_file,
+        );
+        kitty_presenter.set_placement_z_index(config.image_z_index);
         let presenter = PresenterWorker::spawn_instrumented_with_wakeup(
             io::stdout(),
-            KittyPresenter::probed(
-                config.image_id,
-                graphics.animation,
-                graphics.transient,
-                graphics.shared_memory,
-                graphics.temporary_file,
-            ),
+            kitty_presenter,
             placement,
             observer,
             wakeup.clone(),
@@ -139,7 +150,7 @@ impl Runtime {
 
     /// Returns the detected terminal capabilities and geometry.
     pub fn capabilities(&self) -> TerminalCapabilities {
-        self.capabilities
+        self.capabilities.clone()
     }
 
     /// Returns actively verified Kitty graphics features.
