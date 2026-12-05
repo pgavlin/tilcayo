@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     env,
     error::Error,
     io::{self, Read, Write},
@@ -33,6 +33,8 @@ const FRAMEBUFFER_FREEZE_SECONDS: f32 =
 // main showcase now drives the same frames through a private in-memory VT.
 const CANNED_REPLAY: Duration = Duration::from_secs(37);
 const TRANSITION_SECONDS: f32 = 34.0;
+const DEMO_START_SECONDS: f32 = 7.0;
+const DEMO_FRAME_SECONDS: f32 = 0.125;
 const LOGO_PNG: &[u8] = include_bytes!("../../../assets/brand/lockup-dark.png");
 const FALLBACK_FONT: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
 const REPLAY_SOURCES: [(&str, &str); 3] = [
@@ -131,8 +133,9 @@ fn run(runtime: &mut Runtime, canned: bool) -> Result<(), Box<dyn Error>> {
                     if elapsed >= FRAMEBUFFER_FREEZE_SECONDS && entry_terminal.is_none() {
                         entry_terminal = Some(terminal_pixels.clone());
                     }
-                    if elapsed >= 7.0 {
-                        let demo_frame = (elapsed / 0.125) as u64;
+                    if elapsed >= DEMO_START_SECONDS {
+                        let demo_frame =
+                            ((elapsed - DEMO_START_SECONDS) / DEMO_FRAME_SECONDS) as u64;
                         if demo_frame != rendered_demo_frame {
                             let demo_metrics = demo_metrics.get_or_insert_with(LiveMetrics::new);
                             demo_metrics.refresh_if_due();
@@ -507,9 +510,12 @@ fn canned_scene_frame(
     height: usize,
     metrics: &MetricsSnapshot,
 ) -> String {
-    const MORPH_START: u64 = 112;
+    // These frames use the private replay's clock, which starts when the
+    // rotozoom begins at transition second 7. The reverse morph occupies the
+    // final two seconds before the singularity approach starts at second 25.
+    const MORPH_START: u64 = 56;
     const MORPH_FRAMES: u64 = 16;
-    const MONITOR_END: u64 = 288;
+    const MONITOR_END: u64 = 128;
     if frame < MORPH_START {
         source_replay_frame(frame, width, height)
     } else if frame < MORPH_START + MORPH_FRAMES {
@@ -2327,6 +2333,9 @@ struct TerminalRenderer {
     italic: Option<Font>,
     bold_italic: Option<Font>,
     fallback: Font,
+    font_database: fontdb::Database,
+    system_fallbacks: Vec<Font>,
+    missing_glyphs: HashSet<char>,
     default_foreground: [u8; 3],
     default_background: [u8; 3],
     cache: HashMap<GlyphKey, CachedGlyph>,
@@ -2334,7 +2343,7 @@ struct TerminalRenderer {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct GlyphKey {
-    face: u8,
+    face: u16,
     character: char,
     pixel_size: u16,
 }
@@ -2375,6 +2384,9 @@ impl TerminalRenderer {
                 .bold_italic()
                 .and_then(|name| load_font_by_postscript_name(&database, name)),
             fallback,
+            font_database: database,
+            system_fallbacks: Vec::new(),
+            missing_glyphs: HashSet::new(),
             default_foreground,
             default_background,
             cache: HashMap::new(),
@@ -2420,14 +2432,19 @@ impl TerminalRenderer {
                 }
                 fill_rect(output, width, height, x0, y0, x1 - x0, y1 - y0, background);
                 if !cell.is_wide_continuation() {
-                    if let Some(character) = cell.contents().chars().next() {
+                    let glyph_x1 = if cell.is_wide() {
+                        ((u32::from(col) + 2).min(u32::from(cols)) * width / u32::from(cols)) as i32
+                    } else {
+                        x1
+                    };
+                    for character in cell.contents().chars() {
                         self.draw_glyph(
                             output,
                             width,
                             height,
                             x0,
                             y0,
-                            x1,
+                            glyph_x1,
                             y1,
                             character,
                             foreground,
@@ -2485,18 +2502,36 @@ impl TerminalRenderer {
     ) {
         let cell_width = (x1 - x0).max(1);
         let cell_height = (y1 - y0).max(1);
-        let (mut face, mut font) = match (bold, italic) {
-            (true, true) => self.bold_italic.as_ref().map(|font| (3, font)),
-            (true, false) => self.bold.as_ref().map(|font| (1, font)),
-            (false, true) => self.italic.as_ref().map(|font| (2, font)),
-            (false, false) => None,
+        let mut face = match (bold, italic) {
+            (true, true) if self.bold_italic.is_some() => 3,
+            (true, false) if self.bold.is_some() => 1,
+            (false, true) if self.italic.is_some() => 2,
+            _ => 0,
+        };
+        if !self.font_for_face(face).has_glyph(character) {
+            face = if self.fallback.has_glyph(character) {
+                4
+            } else if let Some(index) = self
+                .system_fallbacks
+                .iter()
+                .position(|font| font.has_glyph(character))
+            {
+                5 + index as u16
+            } else if self.missing_glyphs.contains(&character) {
+                return;
+            } else if let Some(font) =
+                load_system_font_for_character(&self.font_database, character)
+            {
+                self.system_fallbacks.push(font);
+                4 + self.system_fallbacks.len() as u16
+            } else {
+                // Do not rasterize a .notdef box from JetBrains Mono and call
+                // it the requested character when no installed font has it.
+                self.missing_glyphs.insert(character);
+                return;
+            };
         }
-        .unwrap_or((0, &self.regular));
-        if !font.has_glyph(character) {
-            face = 4;
-            font = &self.fallback;
-        }
-        let line_at_one = font.horizontal_line_metrics(1.0);
+        let line_at_one = self.font_for_face(face).horizontal_line_metrics(1.0);
         let em_size = line_at_one
             .map(|metrics| cell_height as f32 * 0.92 / metrics.new_line_size)
             .unwrap_or(cell_height as f32 * 0.82)
@@ -2507,16 +2542,20 @@ impl TerminalRenderer {
             character,
             pixel_size,
         };
-        self.cache.entry(key).or_insert_with(|| {
-            let (metrics, bitmap) = font.rasterize(character, em_size);
-            let line = font.horizontal_line_metrics(em_size);
-            CachedGlyph {
-                metrics,
-                bitmap,
-                ascent: line.map_or(em_size * 0.8, |line| line.ascent),
-                descent: line.map_or(-em_size * 0.2, |line| line.descent),
-            }
-        });
+        if !self.cache.contains_key(&key) {
+            let cached = {
+                let font = self.font_for_face(face);
+                let (metrics, bitmap) = font.rasterize(character, em_size);
+                let line = font.horizontal_line_metrics(em_size);
+                CachedGlyph {
+                    metrics,
+                    bitmap,
+                    ascent: line.map_or(em_size * 0.8, |line| line.ascent),
+                    descent: line.map_or(-em_size * 0.2, |line| line.descent),
+                }
+            };
+            self.cache.insert(key, cached);
+        }
         let glyph = &self.cache[&key];
         let line_height = glyph.ascent - glyph.descent;
         let baseline = y0 as f32 + (cell_height as f32 - line_height) * 0.5 + glyph.ascent;
@@ -2541,6 +2580,17 @@ impl TerminalRenderer {
             }
         }
     }
+
+    fn font_for_face(&self, face: u16) -> &Font {
+        match face {
+            1 => self.bold.as_ref().unwrap_or(&self.regular),
+            2 => self.italic.as_ref().unwrap_or(&self.regular),
+            3 => self.bold_italic.as_ref().unwrap_or(&self.regular),
+            4 => &self.fallback,
+            5.. => &self.system_fallbacks[usize::from(face - 5)],
+            _ => &self.regular,
+        }
+    }
 }
 
 fn load_font_by_postscript_name(database: &fontdb::Database, name: &str) -> Option<Font> {
@@ -2559,6 +2609,24 @@ fn load_font_by_postscript_name(database: &fontdb::Database, name: &str) -> Opti
             .ok()
         })
         .flatten()
+}
+
+fn load_system_font_for_character(database: &fontdb::Database, character: char) -> Option<Font> {
+    database.faces().find_map(|face| {
+        database
+            .with_face_data(face.id, |data, collection_index| {
+                Font::from_bytes(
+                    data,
+                    FontSettings {
+                        collection_index,
+                        ..FontSettings::default()
+                    },
+                )
+                .ok()
+                .filter(|font| font.has_glyph(character))
+            })
+            .flatten()
+    })
 }
 
 fn fill_background(output: &mut [u8], width: u32, height: u32, intensity: f32) {
@@ -2738,6 +2806,89 @@ fn indexed_color(index: u8) -> [u8; 3] {
     ]
 }
 
+fn configured_shell_command(
+    shell: &str,
+    shell_name: &str,
+) -> io::Result<(CommandBuilder, Option<tempfile::TempDir>)> {
+    let mut command = CommandBuilder::new(shell);
+    let mut shell_config = None;
+
+    if shell_name.contains("bash") {
+        let config = tempfile::tempdir()?;
+        let rcfile = config.path().join("bashrc");
+        std::fs::write(
+            &rcfile,
+            concat!(
+                "if [ -r \"$HOME/.bashrc\" ]; then . \"$HOME/.bashrc\"; fi\n",
+                "PS1='\\[\\e[38;2;242;196;109m\\]tilcayo\\[\\e[0m\\] ",
+                "\\[\\e[38;2;98;214;255m\\]$\\[\\e[0m\\] '\n",
+            ),
+        )?;
+        command.arg("--rcfile");
+        command.arg(&rcfile);
+        command.arg("-i");
+        shell_config = Some(config);
+    } else if shell_name.contains("zsh") {
+        let config = tempfile::tempdir()?;
+        let original_zdotdir = env::var_os("ZDOTDIR")
+            .or_else(|| env::var_os("HOME"))
+            .unwrap_or_else(|| ".".into());
+        std::fs::write(
+            config.path().join(".zshenv"),
+            concat!(
+                "export ZDOTDIR=\"$TILCAYO_ORIGINAL_ZDOTDIR\"\n",
+                "if [[ -r \"$ZDOTDIR/.zshenv\" ]]; then\n",
+                "  source \"$ZDOTDIR/.zshenv\"\n",
+                "fi\n",
+                "export ZDOTDIR=\"$TILCAYO_CONFIG_DIR\"\n",
+            ),
+        )?;
+        std::fs::write(
+            config.path().join(".zshrc"),
+            concat!(
+                "export ZDOTDIR=\"$TILCAYO_ORIGINAL_ZDOTDIR\"\n",
+                "if [[ -r \"$ZDOTDIR/.zshrc\" ]]; then\n",
+                "  source \"$ZDOTDIR/.zshrc\"\n",
+                "fi\n",
+                "PROMPT='%F{#f2c46d}tilcayo%f %F{#62d6ff}$%f '\n",
+                "PS1=$PROMPT\n",
+            ),
+        )?;
+        command.env("TILCAYO_ORIGINAL_ZDOTDIR", original_zdotdir);
+        command.env("TILCAYO_CONFIG_DIR", config.path());
+        command.env("ZDOTDIR", config.path());
+        command.arg("-i");
+        shell_config = Some(config);
+    } else {
+        command.arg("-i");
+        command.env(
+            "PS1",
+            "\x1b[38;2;242;196;109mtilcayo\x1b[0m \x1b[38;2;98;214;255m$\x1b[0m ",
+        );
+    }
+
+    Ok((command, shell_config))
+}
+
+#[cfg(unix)]
+fn wait_for_pty_data(fd: std::os::fd::RawFd, alive: &AtomicBool) -> bool {
+    while alive.load(Ordering::Acquire) {
+        let mut descriptor = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let result = unsafe { libc::poll(&mut descriptor, 1, 50) };
+        if result > 0 {
+            return alive.load(Ordering::Acquire);
+        }
+        if result < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
+    false
+}
+
 struct LiveTerminal {
     parser: Arc<Mutex<Parser>>,
     generation: Arc<AtomicU64>,
@@ -2746,6 +2897,7 @@ struct LiveTerminal {
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
     reader_thread: Option<thread::JoinHandle<()>>,
+    _shell_config: Option<tempfile::TempDir>,
 }
 
 impl LiveTerminal {
@@ -2767,32 +2919,7 @@ impl LiveTerminal {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
-        let mut command = CommandBuilder::new(&shell);
-        if shell_name.contains("bash") {
-            command.args(["--noprofile", "--norc", "-i"]);
-        } else if shell_name.contains("zsh") {
-            command.args(["-f", "-i"]);
-        } else {
-            command.arg("-i");
-        }
-        if shell_name.contains("zsh") {
-            let prompt = "%F{#f2c46d}tilcayo%f %F{#62d6ff}$%f ";
-            command.env("PS1", prompt);
-            command.env("PROMPT", prompt);
-        } else if shell_name.contains("bash") {
-            command.env(
-                "PS1",
-                concat!(
-                    "\\[\\e[38;2;242;196;109m\\]tilcayo\\[\\e[0m\\] ",
-                    "\\[\\e[38;2;98;214;255m\\]$\\[\\e[0m\\] "
-                ),
-            );
-        } else {
-            command.env(
-                "PS1",
-                "\x1b[38;2;242;196;109mtilcayo\x1b[0m \x1b[38;2;98;214;255m$\x1b[0m ",
-            );
-        }
+        let (mut command, shell_config) = configured_shell_command(&shell, shell_name)?;
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env("TILCAYO_COLUMNS", cols.to_string());
@@ -2803,9 +2930,18 @@ impl LiveTerminal {
         let parser_for_thread = parser.clone();
         let generation_for_thread = generation.clone();
         let alive_for_thread = alive.clone();
+        #[cfg(unix)]
+        let reader_fd = pair
+            .master
+            .as_raw_fd()
+            .ok_or_else(|| io::Error::other("PTY master has no pollable descriptor"))?;
         let reader_thread = thread::spawn(move || {
             let mut buffer = [0_u8; 16 * 1024];
             loop {
+                #[cfg(unix)]
+                if !wait_for_pty_data(reader_fd, &alive_for_thread) {
+                    break;
+                }
                 match reader.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(count) => {
@@ -2831,6 +2967,7 @@ impl LiveTerminal {
             writer,
             child,
             reader_thread: Some(reader_thread),
+            _shell_config: shell_config,
         })
     }
 
@@ -2872,6 +3009,19 @@ impl LiveTerminal {
     }
 
     fn shutdown(&mut self) {
+        // Stop the poll-driven reader first so shutdown never depends on every
+        // descendant having closed its copy of the PTY slave.
+        self.alive.store(false, Ordering::Release);
+        #[cfg(unix)]
+        {
+            // The foreground job may be a different process group from the
+            // shell. Hang it up before terminating the shell itself.
+            if let Some(process_group) = self.master.process_group_leader() {
+                unsafe {
+                    libc::kill(-process_group, libc::SIGHUP);
+                }
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         if let Some(thread) = self.reader_thread.take() {
@@ -3011,6 +3161,40 @@ mod tests {
     }
 
     #[test]
+    fn terminal_renders_wide_and_combining_glyphs() {
+        let mut parser = Parser::new(2, 8, 0);
+        parser.process("界e\u{301}".as_bytes());
+        assert!(parser.screen().cell(0, 0).unwrap().is_wide());
+        assert!(parser.screen().cell(0, 1).unwrap().is_wide_continuation());
+
+        let mut pixels = vec![0; 160 * 40 * 3];
+        let mut renderer =
+            TerminalRenderer::new(&TerminalFontInfo::default(), [216, 222, 218], [0, 0, 0])
+                .unwrap();
+        renderer.render(&mut pixels, 160, 40, parser.screen());
+        for character in ['e', '\u{301}'] {
+            assert!(
+                renderer.cache.keys().any(|key| key.character == character),
+                "glyph {character:?} was not rendered"
+            );
+        }
+        assert!(!renderer
+            .cache
+            .keys()
+            .any(|key| key.character == '界' && key.face == 4));
+        if renderer
+            .system_fallbacks
+            .iter()
+            .any(|font| font.has_glyph('界'))
+        {
+            assert!(renderer
+                .cache
+                .keys()
+                .any(|key| key.character == '界' && key.face >= 5));
+        }
+    }
+
+    #[test]
     fn source_replay_animates_through_vt100() {
         let foreground = [224, 232, 240];
         let background = [12, 18, 24];
@@ -3041,7 +3225,9 @@ mod tests {
     #[test]
     fn monitor_and_scene_morph_fill_the_terminal() {
         let metrics = sample_metrics();
-        for frame in [120, 160, 296] {
+        // Forward morph, monitor, reverse morph, and restored source. All four
+        // must fit in the 216 private frames available during the transition.
+        for frame in [60, 100, 136, 145] {
             let mut parser = Parser::new(36, 120, 0);
             parser.process(canned_scene_frame(frame, 120, 36, &metrics).as_bytes());
             for row in 0..36 {
@@ -3054,7 +3240,7 @@ mod tests {
                 );
             }
         }
-        let monitor = system_monitor_frame(160, 120, 36, &metrics);
+        let monitor = system_monitor_frame(100, 120, 36, &metrics);
         assert!(monitor.contains("LIVE SYSTEM MONITOR"));
         assert!(!monitor.contains("--secret"));
     }
@@ -3515,6 +3701,30 @@ mod tests {
             terminal.snapshot().contents()
         );
         terminal.shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_does_not_wait_for_background_pty_holders() {
+        let mut terminal = LiveTerminal::spawn(20, 80, false).unwrap();
+        terminal
+            .write(b"sleep 30 & printf 'TILCAYO_BACKGROUND_%s\\n' READY\r")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !terminal
+            .snapshot()
+            .contents()
+            .contains("TILCAYO_BACKGROUND_READY")
+        {
+            assert!(
+                Instant::now() < deadline,
+                "background command did not start"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let started = Instant::now();
+        terminal.shutdown();
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

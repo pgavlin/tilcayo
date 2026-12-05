@@ -44,7 +44,7 @@ As the transition starts, the showcase freezes the user's current framebuffer fo
 
 The screen is a normal-looking full-screen shell, but every pixel is already rendered by the demo into a full-resolution Tilcayo framebuffer. A real child PTY produces ANSI output, the built-in terminal emulator parses it, and the framebuffer renderer draws the resulting cells. The user can type, run commands, paste text, and move the cursor.
 
-There is no banner, scripted boot log, canned command output, or injected trigger command. The shell uses the compact gold `tilcayo` PS1 from the original directed prototype and otherwise behaves like an ordinary terminal until the third submitted Enter—or the 20-second deadline—starts the transition.
+There is no banner, scripted boot log, canned command output, or injected trigger command. Bash and zsh retain their normal user startup files, aliases, functions, and keybindings; the showcase applies the compact gold `tilcayo` PS1 after startup. The shell otherwise behaves like an ordinary terminal until the third submitted Enter—or the 20-second deadline—starts the transition.
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────┐

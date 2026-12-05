@@ -11,5 +11,9 @@ fontdue = "0.9"
 image = { version = "0.25", default-features = false, features = ["png"] }
 portable-pty = "0.9"
 sysinfo = { version = "0.36.1", default-features = false, features = ["disk", "network", "system"] }
+tempfile = "3"
 tilcayo = { path = "../.." }
 vt100 = "0.16"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
